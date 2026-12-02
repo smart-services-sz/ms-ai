@@ -61,6 +61,13 @@ Notas:
 - Para este caso, Funes,Santa Fe aplica la cobertura en localidad y provincia.
 - GEO_DEFAULT_CITY mejora la geocodificacion de direcciones incompletas como "Brown 2704".
 
+## Consultar estado por WhatsApp (CU-009-002)
+
+- Escribi `ESTADO REC-ABC123`, envia el codigo solo o pregunta, por ejemplo, `¿Como va mi reclamo?`.
+- Si no hay codigo, el bot lo pide. Si hay varios, pide elegir uno por su codigo, sin mostrar otros reclamos asociados al numero.
+- Se valida el codigo junto con el numero remitente verificado por el webhook firmado de Meta. Solo se responde con codigo, estado, categoria y fecha de actualizacion. No se piden datos personales adicionales ni se usa OpenAI.
+- La consulta no altera el reclamo ni modifica un borrador de alta. Para habilitarla en un entorno existente, actualiza gateway y ms-reclamos antes de ms-ai y configura `META_WHATSAPP_APP_SECRET` en gateway.
+
 ## Compile and run the project
 
 ```bash

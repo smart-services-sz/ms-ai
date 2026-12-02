@@ -2,7 +2,10 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { ConfigService } from '@nestjs/config';
 import { firstValueFrom, timeout } from 'rxjs';
-import { AiInboundPayloadDto } from '../ai-process/dto/ai-inbound-payload.dto';
+import {
+  AiInboundPayloadDto,
+  ChannelType,
+} from '../ai-process/dto/ai-inbound-payload.dto';
 import {
   AiInterpreterService,
   ParseClaimContext,
@@ -72,7 +75,13 @@ export type CreateReclamoResponse = {
 export type CitizenFollowupResult = {
   status: string;
   assistantMessage: string;
+  awaitingTrackingCode?: boolean;
 };
+
+export const WHATSAPP_TRACKING_HINT =
+  'Para consultar el estado por WhatsApp, escribi ESTADO seguido de tu codigo de seguimiento.';
+
+const TRACKING_CODE_PATTERN = /\bREC-[A-Z0-9]+\b(?![-\w])/gi;
 
 export type PossibleDuplicateClaim = {
   reclamoId: string;
@@ -109,9 +118,10 @@ export class ConversationStateSupportService {
     return this.aiInterpreterService.parseClaimText(input, clientId, context);
   }
 
-  async getPublicTracking(codigoSeguimiento: string, contactKey: string) {
-    const contacto = this.contactFromKey(contactKey);
-    if (!contacto) return { status: 'not_found' as const, data: null };
+  private async getWhatsAppTracking(
+    codigoSeguimiento: string,
+    contactKey: string,
+  ) {
     return firstValueFrom(
       this.natsClient
         .send<{
@@ -122,9 +132,9 @@ export class ConversationStateSupportService {
             category: string;
             updatedAt: string;
           } | null;
-        }>('reclamos.public-tracking', {
+        }>('reclamos.whatsapp-tracking', {
           codigoSeguimiento,
-          contacto,
+          contactKey,
         })
         .pipe(timeout(8000)),
     );
@@ -132,15 +142,34 @@ export class ConversationStateSupportService {
 
   async handleCitizenFollowup(
     payload: AiInboundPayloadDto,
+    awaitingTrackingCode = false,
   ): Promise<CitizenFollowupResult | null> {
-    if (payload.channel !== 'whatsapp') return null;
+    if (payload.channel !== ChannelType.WHATSAPP) return null;
 
     const text = payload.consolidatedText.trim();
-    const trackingCode = this.extractTrackingCode(text);
-    if (!trackingCode) return null;
+    const trackingCodes = new Set(
+      Array.from(text.matchAll(TRACKING_CODE_PATTERN), ([code]) =>
+        code.toUpperCase(),
+      ).filter((code) => code.length <= 32),
+    );
+    const [trackingCode] = trackingCodes;
+    const isTrackingRequest = this.isTrackingRequest(text);
+    const isTrackingReply =
+      awaitingTrackingCode &&
+      (Boolean(trackingCode) ||
+        /\b(?:c[oó]digo|rec-)/i.test(text) ||
+        /^(?=.*[a-z])(?=.*\d)[a-z\d-]+$/i.test(text));
+    const startsWithCitizenCommand =
+      /^(?:REC-[A-Z0-9]+\s+)?(?:conforme|disconforme|satisfecho|satisfecha|reabrir)\b/i.test(
+        text,
+      );
 
-    if (this.isCitizenResponseRequest(text)) {
-      const tracking = await this.getPublicTracking(
+    if (
+      trackingCode &&
+      (startsWithCitizenCommand || (!isTrackingRequest && !isTrackingReply)) &&
+      this.isCitizenResponseRequest(text)
+    ) {
+      const tracking = await this.getWhatsAppTracking(
         trackingCode,
         payload.contactKey,
       );
@@ -199,47 +228,79 @@ export class ConversationStateSupportService {
       };
     }
 
-    if (this.isTrackingRequest(text)) {
-      const tracking = await this.getPublicTracking(
-        trackingCode,
-        payload.contactKey,
+    const onlyTrackingCodes =
+      Boolean(trackingCode) &&
+      /^[\s,;:/¿?¡!.]*$/.test(
+        text.replace(TRACKING_CODE_PATTERN, '').replace(/\b(?:y|o)\b/gi, ''),
       );
-      if (tracking.status !== 'ok' || !tracking.data) {
-        return {
-          status: 'tracking_not_found',
-          assistantMessage:
-            'No encontre un reclamo asociado a ese codigo y a este contacto.',
-        };
-      }
+    const referencesTrackedClaim =
+      Boolean(trackingCode) && /\breclamos?\b/i.test(text);
+    if (
+      !isTrackingRequest &&
+      !isTrackingReply &&
+      !onlyTrackingCodes &&
+      !referencesTrackedClaim
+    ) {
+      return null;
+    }
+
+    if (!trackingCode || trackingCodes.size > 1) {
       return {
-        status: 'tracking_found',
+        status: 'tracking_code_required',
         assistantMessage:
-          `El reclamo ${tracking.data.trackingCode} se encuentra ${this.publicStatusLabel(tracking.data.status)}. Categoria: ${tracking.data.category}. Ultima actualizacion: ${new Date(tracking.data.updatedAt).toLocaleDateString('es-AR')}.`,
+          trackingCodes.size > 1
+            ? 'Enviame un solo codigo de seguimiento para elegir que reclamo consultar.'
+            : 'Para consultar el estado, enviame el codigo de seguimiento del reclamo que queres consultar. El codigo empieza con REC-.',
+        awaitingTrackingCode: true,
       };
     }
 
-    return null;
+    const tracking = await this.getWhatsAppTracking(
+      trackingCode,
+      payload.contactKey,
+    );
+    if (tracking.status !== 'ok' || !tracking.data) {
+      return {
+        status: 'tracking_not_found',
+        assistantMessage:
+          'No encontre un reclamo asociado a ese codigo y a este contacto. Revisa el codigo y volve a enviarlo.',
+        awaitingTrackingCode: true,
+      };
+    }
+    const { trackingCode: code, status, category, updatedAt } = tracking.data;
+    const date = new Date(updatedAt).toLocaleDateString('es-AR');
+    return {
+      status: 'tracking_found',
+      assistantMessage: `El reclamo ${code} se encuentra ${this.publicStatusLabel(status)}. Categoria: ${category}. Ultima actualizacion: ${date}.`,
+      awaitingTrackingCode: false,
+    };
   }
 
-  extractTrackingCode(text: string): string | undefined {
-    return text.match(/\bREC-[A-Z0-9]+\b/i)?.[0].toUpperCase();
-  }
-
-  isTrackingRequest(text: string): boolean {
-    const normalized = text.toLowerCase();
+  private isTrackingRequest(text: string): boolean {
+    const normalized = text
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .replace(/^¿\s*/, '');
+    const commandArgs = normalized.match(
+      /^(?:(?:consultar|ver)\s+)?(?:estado|seguimiento)\b\s*(.*)$/,
+    )?.[1];
     return (
-      Boolean(this.extractTrackingCode(text)) &&
-      /(estado|seguimiento|reclamo|como esta|cómo está)/.test(normalized)
+      /^\/(?:estado|seguimiento)\b/.test(normalized) ||
+      (commandArgs !== undefined &&
+        /^(?:[!?.,]*$|:|rec\b|\d+\b)/.test(commandArgs)) ||
+      /\b(?:consultar|conocer|saber|ver|decir)\s+(?:el\s+)?(?:estado|seguimiento)[\s.!?]*$/.test(normalized) ||
+      /\b(?:estado|seguimiento)\s+(?:de|del)\s+(?:(?:mi|mis|el|los|un|este|ese)\s+)?(?:reclamos?\b|rec-)/.test(normalized) ||
+      /\b(?:consultar|ver)\s+(?:(?:por|sobre)\s+)?(?:mi|mis|el|los|este|ese)\s+reclamos?\b/.test(normalized) ||
+      (/\b(?:reclamos?\b|rec-)/.test(normalized) &&
+        /\b(?:como (?:esta|estan|va|van|sigue|siguen)|en que (?:estado|quedo|va)|que paso con|(?:hay|alguna) novedades?)\b/.test(normalized))
     );
   }
 
-  isCitizenResponseRequest(text: string): boolean {
-    const normalized = text.toLowerCase();
-    return (
-      Boolean(this.extractTrackingCode(text)) &&
-      /(conforme|disconforme|satisfecho|satisfecha|no estoy conforme|no se resolvio|no se resolvió|reabrir)/.test(
-        normalized,
-      )
+  private isCitizenResponseRequest(text: string): boolean {
+    return /(conforme|disconforme|satisfecho|satisfecha|no estoy conforme|no se resolvio|no se resolvió|reabrir)/i.test(
+      text,
     );
   }
 
@@ -249,14 +310,6 @@ export class ConversationStateSupportService {
     )
       ? 'disconforme'
       : 'confirmada';
-  }
-
-  private contactFromKey(contactKey: string): string | undefined {
-    const [, identityType, ...identityParts] = contactKey.split(':');
-    const value = identityParts.join(':');
-    if (identityType === 'phone') return value.replace(/\D/g, '') || undefined;
-    if (identityType === 'email') return value.trim().toLowerCase() || undefined;
-    return undefined;
   }
 
   private extractCitizenComment(

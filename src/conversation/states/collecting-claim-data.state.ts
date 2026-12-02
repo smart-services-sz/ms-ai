@@ -1,11 +1,17 @@
 import { Injectable } from '@nestjs/common';
-import { AiInboundPayloadDto } from '../../ai-process/dto/ai-inbound-payload.dto';
+import {
+  AiInboundPayloadDto,
+  ChannelType,
+} from '../../ai-process/dto/ai-inbound-payload.dto';
 import { PendingClaimField } from '../../ai-process/ai-interpreter.service';
 import {
   ConversationPhase,
   ConversationState,
 } from '../../ai-process/types/conversation-state.type';
-import { ConversationStateSupportService } from '../conversation-state-support.service';
+import {
+  ConversationStateSupportService,
+  WHATSAPP_TRACKING_HINT,
+} from '../conversation-state-support.service';
 import {
   ConversationStateHandler,
   ConversationStateHandlerResult,
@@ -25,7 +31,10 @@ export class CollectingClaimDataState implements ConversationStateHandler {
   ): Promise<ConversationStateHandlerResult> {
     if (this.support.isGreetingMessage(payload.consolidatedText)) {
       const greetingMessage =
-        'Hola. Para crear tu reclamo necesito que me envies en un solo mensaje: correo o DNI, descripcion del problema y direccion exacta.';
+        'Hola. Para crear tu reclamo necesito que me envies en un solo mensaje: correo o DNI, descripcion del problema y direccion exacta.' +
+        (payload.channel === ChannelType.WHATSAPP
+          ? `\n${WHATSAPP_TRACKING_HINT}`
+          : '');
       const greetingState = this.support.appendAsistente(
         {
           ...state,
@@ -173,9 +182,14 @@ export class CollectingClaimDataState implements ConversationStateHandler {
       };
     }
 
+    const confirmationMessage =
+      claimCreation.reclamo.message +
+      (payload.channel === ChannelType.WHATSAPP
+        ? `\n${WHATSAPP_TRACKING_HINT}`
+        : '');
     const finalState = this.support.appendAsistente(
       { ...mergedState, phase: 'closed' },
-      claimCreation.reclamo.message,
+      confirmationMessage,
     );
 
     return {
@@ -185,7 +199,7 @@ export class CollectingClaimDataState implements ConversationStateHandler {
         contactKey: payload.contactKey,
         status: 'claim_created',
         shouldAskAgain: false,
-        assistantMessage: claimCreation.reclamo.message,
+        assistantMessage: confirmationMessage,
         reclamo: {
           reclamoId: claimCreation.reclamo.reclamoId,
           trackingCode: claimCreation.reclamo.trackingCode,

@@ -1,10 +1,16 @@
 import { Injectable } from '@nestjs/common';
-import { AiInboundPayloadDto } from '../../ai-process/dto/ai-inbound-payload.dto';
+import {
+  AiInboundPayloadDto,
+  ChannelType,
+} from '../../ai-process/dto/ai-inbound-payload.dto';
 import {
   ConversationPhase,
   ConversationState,
 } from '../../ai-process/types/conversation-state.type';
-import { ConversationStateSupportService } from '../conversation-state-support.service';
+import {
+  ConversationStateSupportService,
+  WHATSAPP_TRACKING_HINT,
+} from '../conversation-state-support.service';
 import {
   ConversationStateHandler,
   ConversationStateHandlerResult,
@@ -24,7 +30,10 @@ export class ClosedConversationState implements ConversationStateHandler {
   ): Promise<ConversationStateHandlerResult> {
     if (this.support.isGreetingMessage(payload.consolidatedText)) {
       const greetingMessage =
-        'Hola de nuevo. Si queres crear otro reclamo, enviame en un solo mensaje: correo o DNI, descripcion del problema y direccion exacta.';
+        'Hola de nuevo. Si queres crear otro reclamo, enviame en un solo mensaje: correo o DNI, descripcion del problema y direccion exacta.' +
+        (payload.channel === ChannelType.WHATSAPP
+          ? `\n${WHATSAPP_TRACKING_HINT}`
+          : '');
 
       const reopenedByGreeting: ConversationState = {
         contactKey: payload.contactKey,

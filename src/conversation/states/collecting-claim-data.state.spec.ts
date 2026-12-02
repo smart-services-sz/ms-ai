@@ -129,10 +129,10 @@ describe('CollectingClaimDataState', () => {
         success: true,
         reclamo: {
           reclamoId: '1',
-          trackingCode: 'TRK-1',
+          trackingCode: 'REC-ABC123',
           status: 'created',
           createdAt: new Date().toISOString(),
-          message: 'Reclamo creado',
+          message: 'Reclamo creado: REC-ABC123',
           data: { lat: -34.6, lng: -58.4, direccion: 'Belgrano 123', problema: 'bache' },
         },
       }),
@@ -149,5 +149,8 @@ describe('CollectingClaimDataState', () => {
 
     expect(result.state.phase).toBe('closed');
     expect(result.response.status).toBe('claim_created');
+    expect(result.response.assistantMessage).toEqual(
+      expect.stringMatching(/REC-ABC123.*\n.*escribi ESTADO/),
+    );
   });
 });

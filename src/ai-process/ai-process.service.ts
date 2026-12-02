@@ -1,10 +1,7 @@
 import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AiInboundPayloadDto } from './dto/ai-inbound-payload.dto';
-import {
-  ConversationState,
-  ConversationPhase,
-} from './types/conversation-state.type';
+import { ConversationState } from './types/conversation-state.type';
 import { RedisService } from '../redis/redis.service';
 import {
   CONVERSATION_STATE_HANDLERS,
@@ -46,18 +43,23 @@ export class AiProcessService {
       (await this.getConversationState(payload.contactKey)) ||
       this.buildInitialState(payload.contactKey);
 
-    const citizenFollowup = await this.support.handleCitizenFollowup(payload);
+    const citizenFollowup = await this.support.handleCitizenFollowup(
+      payload,
+      currentState.awaitingTrackingCode,
+    );
     if (citizenFollowup) {
+      const { awaitingTrackingCode, assistantMessage } = citizenFollowup;
       const state: ConversationState = {
         ...currentState,
-        contactKey: payload.contactKey,
-        phase: currentState.phase,
-        greeted: currentState.greeted,
-        mensajes: [
-          ...(currentState.mensajes || []),
-          this.support.makeMensaje('usuario', payload.consolidatedText),
-          this.support.makeMensaje('asistente', citizenFollowup.assistantMessage),
-        ].slice(-40),
+        awaitingTrackingCode: awaitingTrackingCode || undefined,
+        // Las consultas de estado no forman parte del historial del reclamo en borrador.
+        ...(awaitingTrackingCode === undefined && {
+          mensajes: [
+            ...(currentState.mensajes || []),
+            this.support.makeMensaje('usuario', payload.consolidatedText),
+            this.support.makeMensaje('asistente', assistantMessage),
+          ].slice(-40),
+        }),
         updatedAt: new Date().toISOString(),
       };
       await this.saveConversationState(state);
@@ -65,15 +67,22 @@ export class AiProcessService {
         correlationId: payload.correlationId,
         contactKey: payload.contactKey,
         status: citizenFollowup.status,
-        shouldAskAgain: false,
-        assistantMessage: citizenFollowup.assistantMessage,
+        shouldAskAgain: awaitingTrackingCode === true,
+        assistantMessage,
         state,
       };
     }
 
-    const effectiveState = currentState.greeted
-      ? currentState
-      : { ...currentState, phase: 'awaiting_identity_and_claim' as ConversationPhase };
+    const effectiveState: ConversationState =
+      currentState.greeted && !currentState.awaitingTrackingCode
+        ? currentState
+        : {
+            ...currentState,
+            phase: currentState.greeted
+              ? currentState.phase
+              : 'awaiting_identity_and_claim',
+            awaitingTrackingCode: undefined,
+          };
 
     const handler = this.stateHandlers.find((stateHandler) =>
       stateHandler.canHandle(effectiveState.phase),

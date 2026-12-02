@@ -22,6 +22,7 @@ export type ConversationState = {
   contactKey: string;              // Identificador canónico del contacto (canal:tipo:valor).
   phase: ConversationPhase;
   greeted: boolean;                // true si ya se envió el mensaje de bienvenida.
+  awaitingTrackingCode?: boolean;
   correo?: string;                 // Datos del reclamo acumulados a lo largo de los turnos.
   dni?: string;
   problema?: string;

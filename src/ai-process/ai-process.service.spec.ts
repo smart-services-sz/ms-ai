@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
+import { of } from 'rxjs';
 import { AiProcessService } from './ai-process.service';
 import { RedisService } from '../redis/redis.service';
 import {
@@ -11,6 +12,92 @@ import { ConversationStateSupportService } from '../conversation/conversation-st
 import { ChannelIdentityType, ChannelType } from './dto/ai-inbound-payload.dto';
 
 describe('AiProcessService', () => {
+  it('persists a tracking prompt across turns without altering the claim draft', async () => {
+    const contactKey = 'whatsapp:phone:5493415551234';
+    const draft = {
+      contactKey,
+      phase: 'collecting_claim_data',
+      greeted: true,
+      problema: 'Luminaria apagada',
+      mensajes: [{ origen: 'usuario', texto: 'Luminaria apagada' }],
+    };
+    let persisted = JSON.stringify(draft);
+    const redisClient = {
+      get: jest.fn(async () => persisted),
+      set: jest.fn(async (_key: string, value: string) => {
+        persisted = value;
+      }),
+    };
+    const configService = new ConfigService({ AI_MUNICIPALITY_ID: 'funes' });
+    const natsClient = {
+      send: jest.fn().mockReturnValue(of({
+        status: 'ok',
+        data: {
+          trackingCode: 'REC-ABC123',
+          status: 'en_proceso',
+          category: 'residuos',
+          updatedAt: '2026-10-14T12:00:00.000Z',
+        },
+      })),
+    };
+    const support = new ConversationStateSupportService(
+      { parseClaimText: jest.fn() } as never,
+      configService,
+      natsClient as never,
+    );
+    const handler = {
+      canHandle: jest.fn().mockReturnValue(true),
+      handle: jest.fn(),
+    };
+    const service = new AiProcessService(
+      { getClient: () => redisClient } as unknown as RedisService,
+      configService,
+      support,
+      [handler],
+    );
+    const send = (consolidatedText: string) => service.processInboundMessage({
+      correlationId: '123e4567-e89b-42d3-a456-426614174000',
+      contactKey,
+      channel: ChannelType.WHATSAPP,
+      channelIdentity: {
+        type: ChannelIdentityType.PHONE,
+        value: '5493415551234',
+        normalizedValue: '5493415551234',
+      },
+      consolidatedText,
+      messageCount: 1,
+      messages: [],
+      firstReceivedAt: new Date().toISOString(),
+      lastReceivedAt: new Date().toISOString(),
+    });
+
+    await expect(send('¿Cómo va mi reclamo?')).resolves.toMatchObject({
+      status: 'tracking_code_required',
+      shouldAskAgain: true,
+    });
+    expect(JSON.parse(persisted)).toMatchObject({ ...draft, awaitingTrackingCode: true });
+
+    await expect(send('Mi código es ABC123')).resolves.toMatchObject({
+      status: 'tracking_code_required',
+    });
+    expect(natsClient.send).not.toHaveBeenCalled();
+
+    await expect(send('No se resolvió. Mi código es rec-abc123')).resolves.toMatchObject({
+      status: 'tracking_found',
+      assistantMessage: expect.stringContaining('en proceso'),
+      shouldAskAgain: false,
+    });
+    expect(natsClient.send).toHaveBeenCalledWith('reclamos.whatsapp-tracking', {
+      codigoSeguimiento: 'REC-ABC123',
+      contactKey,
+    });
+    expect(natsClient.send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(persisted)).toMatchObject(draft);
+    expect(JSON.parse(persisted)).not.toHaveProperty('awaitingTrackingCode');
+    expect(persisted).not.toContain('REC-ABC123');
+    expect(handler.handle).not.toHaveBeenCalled();
+  });
+
   it('handles a WhatsApp citizen reply before invoking claim parsing handlers', async () => {
     const redisClient = {
       get: jest.fn().mockResolvedValue(null),

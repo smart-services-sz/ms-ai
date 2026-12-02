@@ -51,7 +51,15 @@ describe('ConversationStateSupportService citizen followup', () => {
   beforeEach(() => {
     natsClient = {
       send: jest.fn().mockReturnValue(
-        of({ status: 'ok', data: { trackingCode: 'REC-ABC123', status: 'resuelto', category: 'alumbrado', updatedAt: '2026-10-14T12:00:00.000Z' } }),
+        of({
+          status: 'ok',
+          data: {
+            trackingCode: 'REC-ABC123',
+            status: 'resuelto',
+            category: 'alumbrado',
+            updatedAt: new Date(2026, 9, 14, 12).toISOString(),
+          },
+        }),
       ),
     };
     config = { get: jest.fn((key: string, fallback?: string) => key === 'AI_MUNICIPALITY_ID' ? 'funes' : fallback) };
@@ -69,8 +77,8 @@ describe('ConversationStateSupportService citizen followup', () => {
 
     expect(natsClient.send).toHaveBeenNthCalledWith(
       1,
-      'reclamos.public-tracking',
-      { codigoSeguimiento: 'REC-ABC123', contacto: '5493415551234' },
+      'reclamos.whatsapp-tracking',
+      { codigoSeguimiento: 'REC-ABC123', contactKey: payload('').contactKey },
     );
     expect(natsClient.send).toHaveBeenNthCalledWith(
       2,
@@ -139,14 +147,62 @@ describe('ConversationStateSupportService citizen followup', () => {
     );
   });
 
-  it('returns public tracking status when the citizen asks about the claim', async () => {
+  it.each([
+    'Cual es el estado de REC-ABC123?',
+    'estado rec-abc123',
+    'rec-abc123',
+    'Mi reclamo REC-ABC123 sigue pendiente.',
+    'Quiero saber el estado de mi reclamo\nrec-abc123',
+    '¿Cuál es el estado de mi reclamo REC-ABC123? Todavía no se resolvió.',
+  ])('returns only public status for "%s" without submitting a citizen response', async (text) => {
     await expect(
-      service.handleCitizenFollowup(payload('Cual es el estado de REC-ABC123?')),
+      service.handleCitizenFollowup(payload(text)),
     ).resolves.toMatchObject({
       status: 'tracking_found',
-      assistantMessage: expect.stringContaining('se encuentra resuelto'),
+      assistantMessage:
+        'El reclamo REC-ABC123 se encuentra resuelto. Categoria: alumbrado. Ultima actualizacion: 14/10/2026.',
     });
     expect(natsClient.send).toHaveBeenCalledTimes(1);
+    expect(natsClient.send).toHaveBeenCalledWith(
+      'reclamos.whatsapp-tracking',
+      { codigoSeguimiento: 'REC-ABC123', contactKey: payload('').contactKey },
+    );
+  });
+
+  it.each(['¿En qué quedó mi reclamo?', 'Quiero consultar mi reclamo', '/estado', 'ESTADO REC-'])(
+    'asks for the code before any lookup for "%s"',
+    async (text) => {
+      await expect(service.handleCitizenFollowup(payload(text))).resolves.toMatchObject({
+        status: 'tracking_code_required',
+        awaitingTrackingCode: true,
+        assistantMessage: expect.stringContaining('codigo de seguimiento'),
+      });
+      expect(natsClient.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('asks the citizen to pick one code without looking up either claim', async () => {
+    await expect(
+      service.handleCitizenFollowup(payload('ESTADO REC-ABC123 y REC-DEF456')),
+    ).resolves.toMatchObject({
+      status: 'tracking_code_required',
+      awaitingTrackingCode: true,
+      assistantMessage: expect.stringContaining('un solo codigo'),
+    });
+    expect(natsClient.send).not.toHaveBeenCalled();
+  });
+
+  it('offers to retry without revealing whether another contact owns the code', async () => {
+    natsClient.send.mockReturnValueOnce(of({ status: 'not_found', data: null }));
+
+    await expect(
+      service.handleCitizenFollowup(payload('ESTADO REC-ABC123')),
+    ).resolves.toEqual({
+      status: 'tracking_not_found',
+      awaitingTrackingCode: true,
+      assistantMessage:
+        'No encontre un reclamo asociado a ese codigo y a este contacto. Revisa el codigo y volve a enviarlo.',
+    });
   });
 
   it('does not invoke reclamo actions when code/contact do not match', async () => {
@@ -164,6 +220,12 @@ describe('ConversationStateSupportService citizen followup', () => {
   it('leaves unrelated messages to the regular conversation flow', async () => {
     await expect(
       service.handleCitizenFollowup(payload('Hola, quiero hacer un reclamo')),
+    ).resolves.toBeNull();
+    await expect(
+      service.handleCitizenFollowup(payload('El estado de la calle es malo'), true),
+    ).resolves.toBeNull();
+    await expect(
+      service.handleCitizenFollowup({ ...payload('ESTADO REC-ABC123'), channel: ChannelType.WEB }),
     ).resolves.toBeNull();
     expect(natsClient.send).not.toHaveBeenCalled();
   });
