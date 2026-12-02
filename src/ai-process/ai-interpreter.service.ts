@@ -74,7 +74,7 @@ export class AiInterpreterService {
     const rateLimitOk = await this.securityService.checkRateLimit(clientId);
     if (!rateLimitOk) {
       throw new BadRequestException(
-        'Demasiadas solicitudes. Por favor intenta más tarde.',
+        'Recibí muchos mensajes seguidos. Esperá un minuto y volvé a escribirme, por favor.',
       );
     }
 

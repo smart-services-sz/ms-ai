@@ -21,11 +21,14 @@ const payload = {
 describe('CollectingClaimDataState', () => {
   it.each([
     { outcome: { success: false, addressOutOfServiceArea: true, serviceArea: 'Funes' }, status: 'address_out_of_service_area', message: 'Funes' },
-    { outcome: { success: false, categoryUnavailable: true, error: 'disabled category' }, status: 'category_not_enabled', message: 'no esta habilitado' },
-    { outcome: { success: false, error: 'catalog unavailable' }, status: 'claim_creation_failed', message: 'Volve a intentarlo' },
+    { outcome: { success: false, categoryUnavailable: true, availableCategories: ['alumbrado', 'residuos'], error: 'disabled category' }, status: 'category_not_enabled', message: 'Sí podemos ayudarte con reclamos de: alumbrado y residuos' },
+    { outcome: { success: false, error: 'catalog unavailable' }, status: 'claim_creation_failed', message: 'lo vuelvo a intentar' },
   ])('keeps the conversation open and explains $status', async ({ outcome, status, message }) => {
     const support = {
       isGreetingMessage: jest.fn().mockReturnValue(false),
+      isCourtesyMessage: jest.fn().mockReturnValue(false),
+      isNudgeMessage: jest.fn().mockReturnValue(false),
+      isClaimIntentOnly: jest.fn().mockReturnValue(false),
       parseClaimText: jest.fn().mockResolvedValue({ understood: true, confidence: 0.95, correo: 'test@example.com', problema: 'bache', direccion: 'Belgrano 123', categoria: 'baches_y_pavimento' }),
       makeMensaje: jest.fn((origen, texto) => ({ origen, texto, creadoEn: new Date().toISOString() })),
       appendAsistente: jest.fn((state) => state),
@@ -46,6 +49,9 @@ describe('CollectingClaimDataState', () => {
   it('should keep collecting when required data is missing', async () => {
     const support = {
       isGreetingMessage: jest.fn().mockReturnValue(false),
+      isCourtesyMessage: jest.fn().mockReturnValue(false),
+      isNudgeMessage: jest.fn().mockReturnValue(false),
+      isClaimIntentOnly: jest.fn().mockReturnValue(false),
       parseClaimText: jest.fn().mockResolvedValue({
         understood: true,
         confidence: 0.9,
@@ -81,6 +87,9 @@ describe('CollectingClaimDataState', () => {
   it('passes the still missing fields when the citizen answers a data request', async () => {
     const support = {
       isGreetingMessage: jest.fn().mockReturnValue(false),
+      isCourtesyMessage: jest.fn().mockReturnValue(false),
+      isNudgeMessage: jest.fn().mockReturnValue(false),
+      isClaimIntentOnly: jest.fn().mockReturnValue(false),
       parseClaimText: jest.fn().mockResolvedValue({ understood: false, confidence: 0 }),
       makeMensaje: jest.fn((origen, texto) => ({ origen, texto, creadoEn: new Date().toISOString() })),
       appendAsistente: jest.fn((state) => state),
@@ -102,9 +111,60 @@ describe('CollectingClaimDataState', () => {
     });
   });
 
+  it('acknowledges captured data and asks only for what is missing', async () => {
+    const support = {
+      isGreetingMessage: jest.fn().mockReturnValue(false),
+      isCourtesyMessage: jest.fn().mockReturnValue(false),
+      isNudgeMessage: jest.fn().mockReturnValue(false),
+      isClaimIntentOnly: jest.fn().mockReturnValue(false),
+      parseClaimText: jest.fn().mockResolvedValue({ understood: true, confidence: 0.9, dni: '38903843', direccion: 'Montevideo 1963' }),
+      makeMensaje: jest.fn((origen, texto) => ({ origen, texto, creadoEn: '' })),
+      appendAsistente: jest.fn((state) => state),
+      computeMissingFields: jest.fn().mockReturnValue(['problema']),
+    } as unknown as ConversationStateSupportService;
+    const result = await new CollectingClaimDataState(support).handle(payload, {
+      contactKey: payload.contactKey, phase: 'collecting_claim_data', greeted: true,
+      mensajes: [], updatedAt: '',
+    });
+
+    expect(result.response.assistantMessage).toBe(
+      'Gracias. Ya tengo la dirección ("Montevideo 1963") y tu DNI. ¿Qué problema querés reportar? Contámelo en pocas palabras.',
+    );
+  });
+
+  it('answers "ok" with a reminder and retries a complete draft after a technical failure', async () => {
+    const createClaim = jest.fn().mockResolvedValue({ success: false, error: 'timeout' });
+    const support = {
+      isGreetingMessage: jest.fn().mockReturnValue(false),
+      isCourtesyMessage: jest.fn().mockReturnValue(true),
+      isNudgeMessage: jest.fn().mockReturnValue(false),
+      isClaimIntentOnly: jest.fn().mockReturnValue(false),
+      parseClaimText: jest.fn(),
+      makeMensaje: jest.fn((origen, texto) => ({ origen, texto, creadoEn: '' })),
+      appendAsistente: jest.fn((state) => state),
+      createClaim,
+    } as unknown as ConversationStateSupportService;
+    const handler = new CollectingClaimDataState(support);
+    const base = { contactKey: payload.contactKey, phase: 'collecting_claim_data' as const, greeted: true, mensajes: [], updatedAt: '' };
+
+    const reminder = await handler.handle({ ...payload, consolidatedText: 'ok' }, { ...base, dni: '38903843' });
+    expect(reminder.response.assistantMessage).toContain('Sigo acá');
+    expect(createClaim).not.toHaveBeenCalled();
+
+    await handler.handle(
+      { ...payload, consolidatedText: 'listo' },
+      { ...base, dni: '38903843', problema: 'zanja tapada', direccion: 'Montevideo 1963' },
+    );
+    expect(createClaim).toHaveBeenCalledTimes(1);
+    expect(support.parseClaimText).not.toHaveBeenCalled();
+  });
+
   it('should close state when claim is created', async () => {
     const support = {
       isGreetingMessage: jest.fn().mockReturnValue(false),
+      isCourtesyMessage: jest.fn().mockReturnValue(false),
+      isNudgeMessage: jest.fn().mockReturnValue(false),
+      isClaimIntentOnly: jest.fn().mockReturnValue(false),
       parseClaimText: jest.fn().mockResolvedValue({
         understood: true,
         confidence: 0.95,
@@ -150,7 +210,7 @@ describe('CollectingClaimDataState', () => {
     expect(result.state.phase).toBe('closed');
     expect(result.response.status).toBe('claim_created');
     expect(result.response.assistantMessage).toEqual(
-      expect.stringMatching(/REC-ABC123.*\n.*escribi ESTADO/),
+      expect.stringMatching(/Código de seguimiento: REC-ABC123[\s\S]*escribirme ESTADO REC-ABC123/),
     );
   });
 });

@@ -1,24 +1,23 @@
 import { Injectable } from '@nestjs/common';
-import {
-  AiInboundPayloadDto,
-  ChannelType,
-} from '../../ai-process/dto/ai-inbound-payload.dto';
+import { AiInboundPayloadDto } from '../../ai-process/dto/ai-inbound-payload.dto';
 import {
   ConversationPhase,
   ConversationState,
 } from '../../ai-process/types/conversation-state.type';
-import {
-  ConversationStateSupportService,
-  WHATSAPP_TRACKING_HINT,
-} from '../conversation-state-support.service';
+import { ConversationStateSupportService } from '../conversation-state-support.service';
+import { ConversationMessages } from '../conversation-messages';
 import {
   ConversationStateHandler,
   ConversationStateHandlerResult,
 } from './conversation-state-handler.interface';
+import { CollectingClaimDataState } from './collecting-claim-data.state';
 
 @Injectable()
 export class ClosedConversationState implements ConversationStateHandler {
-  constructor(private readonly support: ConversationStateSupportService) {}
+  constructor(
+    private readonly support: ConversationStateSupportService,
+    private readonly collectingState: CollectingClaimDataState,
+  ) {}
 
   canHandle(phase: ConversationPhase): boolean {
     return phase === 'closed';
@@ -28,78 +27,99 @@ export class ClosedConversationState implements ConversationStateHandler {
     payload: AiInboundPayloadDto,
     state: ConversationState,
   ): Promise<ConversationStateHandlerResult> {
-    if (this.support.isGreetingMessage(payload.consolidatedText)) {
-      const greetingMessage =
-        'Hola de nuevo. Si queres crear otro reclamo, enviame en un solo mensaje: correo o DNI, descripcion del problema y direccion exacta.' +
-        (payload.channel === ChannelType.WHATSAPP
-          ? `\n${WHATSAPP_TRACKING_HINT}`
-          : '');
+    const text = payload.consolidatedText;
 
-      const reopenedByGreeting: ConversationState = {
-        contactKey: payload.contactKey,
-        phase: 'collecting_claim_data',
-        greeted: true,
-        mensajes: [
-          this.support.makeMensaje('usuario', payload.consolidatedText),
-          this.support.makeMensaje('asistente', greetingMessage),
-        ],
-        updatedAt: new Date().toISOString(),
-      };
-
-      return {
-        state: reopenedByGreeting,
-        response: {
-          correlationId: payload.correlationId,
-          contactKey: payload.contactKey,
-          status: 'conversation_reopened_by_greeting',
-          shouldAskAgain: true,
-          assistantMessage: greetingMessage,
-          state: reopenedByGreeting,
-        },
-      };
+    if (this.support.isGreetingMessage(text)) {
+      return this.startNewClaim(
+        payload,
+        state,
+        'conversation_reopened_by_greeting',
+        ConversationMessages.closedGreeting(state, payload.channel),
+      );
     }
 
-    const shouldRestart = this.support.shouldRestartAfterClosure(payload.consolidatedText);
-    if (!shouldRestart) {
-      const closedState: ConversationState = {
-        ...state,
-        updatedAt: new Date().toISOString(),
-      };
-
-      return {
-        state: closedState,
-        response: {
-          correlationId: payload.correlationId,
-          contactKey: payload.contactKey,
-          status: 'conversation_closed_no_action',
-          shouldAskAgain: false,
-          state: closedState,
-        },
-      };
+    if (this.support.isClaimIntentOnly(text)) {
+      return this.startNewClaim(
+        payload,
+        state,
+        'conversation_restarted',
+        ConversationMessages.closedRestart(state),
+      );
     }
 
-    const reopenedState: ConversationState = {
-      contactKey: payload.contactKey,
-      phase: 'collecting_claim_data',
-      greeted: true,
-      mensajes: [this.support.makeMensaje('usuario', payload.consolidatedText)],
+    if (
+      this.support.shouldRestartAfterClosure(text) ||
+      this.support.looksLikeClaimContent(text)
+    ) {
+      // El mensaje ya trae un reclamo nuevo: se procesa sin pedir los datos otra vez.
+      return this.collectingState.handle(payload, this.newDraft(payload, state, []));
+    }
+
+    const assistantMessage = this.support.isCourtesyMessage(text)
+      ? ConversationMessages.closedCourtesy()
+      : ConversationMessages.closedHelp(state, payload.channel);
+    const closedState: ConversationState = {
+      ...state,
+      mensajes: [
+        ...(state.mensajes || []),
+        this.support.makeMensaje('usuario', text),
+        this.support.makeMensaje('asistente', assistantMessage),
+      ].slice(-40),
       updatedAt: new Date().toISOString(),
     };
 
-    const restartMessage =
-      'Perfecto, iniciemos un nuevo reclamo. Enviame en un solo mensaje: correo o DNI, descripcion del problema y direccion exacta.';
-    const restartedState = this.support.appendAsistente(reopenedState, restartMessage);
-
     return {
-      state: restartedState,
+      state: closedState,
       response: {
         correlationId: payload.correlationId,
         contactKey: payload.contactKey,
-        status: 'conversation_restarted',
-        shouldAskAgain: true,
-        assistantMessage: restartMessage,
-        state: restartedState,
+        status: 'conversation_closed_no_action',
+        shouldAskAgain: false,
+        assistantMessage,
+        state: closedState,
       },
+    };
+  }
+
+  private startNewClaim(
+    payload: AiInboundPayloadDto,
+    state: ConversationState,
+    status: string,
+    assistantMessage: string,
+  ): ConversationStateHandlerResult {
+    const newState = this.newDraft(payload, state, [
+      this.support.makeMensaje('usuario', payload.consolidatedText),
+      this.support.makeMensaje('asistente', assistantMessage),
+    ]);
+
+    return {
+      state: newState,
+      response: {
+        correlationId: payload.correlationId,
+        contactKey: payload.contactKey,
+        status,
+        shouldAskAgain: true,
+        assistantMessage,
+        state: newState,
+      },
+    };
+  }
+
+  // Nuevo borrador: conserva solo los datos de contacto del reclamo anterior.
+  private newDraft(
+    payload: AiInboundPayloadDto,
+    state: ConversationState,
+    mensajes: ConversationState['mensajes'],
+  ): ConversationState {
+    return {
+      contactKey: payload.contactKey,
+      phase: 'collecting_claim_data',
+      greeted: true,
+      correo: state.correo,
+      dni: state.dni,
+      lastTrackingCode: state.lastTrackingCode,
+      mensajes,
+      updatedAt: new Date().toISOString(),
     };
   }
 }

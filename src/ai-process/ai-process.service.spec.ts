@@ -84,7 +84,7 @@ describe('AiProcessService', () => {
 
     await expect(send('No se resolvió. Mi código es rec-abc123')).resolves.toMatchObject({
       status: 'tracking_found',
-      assistantMessage: expect.stringContaining('en proceso'),
+      assistantMessage: expect.stringContaining('Estado: En proceso'),
       shouldAskAgain: false,
     });
     expect(natsClient.send).toHaveBeenCalledWith('reclamos.whatsapp-tracking', {

@@ -154,13 +154,16 @@ describe('ConversationStateSupportService citizen followup', () => {
     'Mi reclamo REC-ABC123 sigue pendiente.',
     'Quiero saber el estado de mi reclamo\nrec-abc123',
     '¿Cuál es el estado de mi reclamo REC-ABC123? Todavía no se resolvió.',
+    'ESTADO ABC123',
+    'estado: abc123',
   ])('returns only public status for "%s" without submitting a citizen response', async (text) => {
     await expect(
       service.handleCitizenFollowup(payload(text)),
     ).resolves.toMatchObject({
       status: 'tracking_found',
       assistantMessage:
-        'El reclamo REC-ABC123 se encuentra resuelto. Categoria: alumbrado. Ultima actualizacion: 14/10/2026.',
+        'Reclamo REC-ABC123\nEstado: Resuelto\nCategoría: Alumbrado\nÚltima actualización: 14/10/2026\n\n' +
+        'El municipio lo marcó como resuelto. Si quedó bien, respondé REC-ABC123 CONFORME. Si el problema sigue, respondé REC-ABC123 DISCONFORME.',
     });
     expect(natsClient.send).toHaveBeenCalledTimes(1);
     expect(natsClient.send).toHaveBeenCalledWith(
@@ -175,11 +178,42 @@ describe('ConversationStateSupportService citizen followup', () => {
       await expect(service.handleCitizenFollowup(payload(text))).resolves.toMatchObject({
         status: 'tracking_code_required',
         awaitingTrackingCode: true,
-        assistantMessage: expect.stringContaining('codigo de seguimiento'),
+        assistantMessage: expect.stringContaining('código de seguimiento'),
       });
       expect(natsClient.send).not.toHaveBeenCalled();
     },
   );
+
+  it('accepts a bare code as reply only while awaiting it', async () => {
+    natsClient.send.mockReturnValueOnce(
+      of({
+        status: 'ok',
+        data: {
+          trackingCode: 'REC-672C3NEYGAPD',
+          status: 'pendiente',
+          category: 'agua_y_cloacas',
+          updatedAt: '2026-12-02T14:00:00.000Z',
+        },
+      }),
+    );
+
+    await expect(
+      service.handleCitizenFollowup(payload('672C3NEYGAPD'), true),
+    ).resolves.toMatchObject({
+      status: 'tracking_found',
+      assistantMessage: expect.stringContaining('Categoría: Agua y cloacas'),
+    });
+    expect(natsClient.send).toHaveBeenCalledWith('reclamos.whatsapp-tracking', {
+      codigoSeguimiento: 'REC-672C3NEYGAPD',
+      contactKey: payload('').contactKey,
+    });
+
+    natsClient.send.mockClear();
+    await expect(
+      service.handleCitizenFollowup(payload('672C3NEYGAPD')),
+    ).resolves.toBeNull();
+    expect(natsClient.send).not.toHaveBeenCalled();
+  });
 
   it('asks the citizen to pick one code without looking up either claim', async () => {
     await expect(
@@ -187,7 +221,7 @@ describe('ConversationStateSupportService citizen followup', () => {
     ).resolves.toMatchObject({
       status: 'tracking_code_required',
       awaitingTrackingCode: true,
-      assistantMessage: expect.stringContaining('un solo codigo'),
+      assistantMessage: expect.stringContaining('Mandame uno solo'),
     });
     expect(natsClient.send).not.toHaveBeenCalled();
   });
@@ -201,7 +235,7 @@ describe('ConversationStateSupportService citizen followup', () => {
       status: 'tracking_not_found',
       awaitingTrackingCode: true,
       assistantMessage:
-        'No encontre un reclamo asociado a ese codigo y a este contacto. Revisa el codigo y volve a enviarlo.',
+        'No encontré un reclamo con ese código asociado a este número. Revisá que esté bien escrito y mandámelo de nuevo.',
     });
   });
 
@@ -212,9 +246,20 @@ describe('ConversationStateSupportService citizen followup', () => {
       service.handleCitizenFollowup(payload('REC-ABC123 CONFORME')),
     ).resolves.toMatchObject({
       status: 'citizen_response_not_found',
-      assistantMessage: expect.stringContaining('No pude validar'),
+      assistantMessage: expect.stringContaining('No encontré ese reclamo'),
     });
     expect(natsClient.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('classifies small talk and claim content in citizen messages', () => {
+    expect(['gracias', 'Muchas gracias!', 'ok', 'dale', '👍'].every((t) => service.isCourtesyMessage(t))).toBe(true);
+    expect(service.isCourtesyMessage('ok, hay un bache')).toBe(false);
+    expect(['?', '¿?', 'hola?', 'sigue ahi?'].every((t) => service.isNudgeMessage(t))).toBe(true);
+    expect(service.isClaimIntentOnly('Hola, quiero hacer un reclamo')).toBe(true);
+    expect(service.looksLikeClaimContent('38903843, zanja tapada, montevideo 1963')).toBe(true);
+    expect(service.looksLikeClaimContent('Hay un bache en San Martin 450')).toBe(true);
+    expect(service.looksLikeClaimContent('Hola, quiero hacer un reclamo')).toBe(false);
+    expect(service.looksLikeClaimContent('buenas tardes')).toBe(false);
   });
 
   it('leaves unrelated messages to the regular conversation flow', async () => {

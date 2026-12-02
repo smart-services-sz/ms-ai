@@ -63,10 +63,20 @@ Notas:
 
 ## Consultar estado por WhatsApp (CU-009-002)
 
-- Escribi `ESTADO REC-ABC123`, envia el codigo solo o pregunta, por ejemplo, `¿Como va mi reclamo?`.
-- Si no hay codigo, el bot lo pide. Si hay varios, pide elegir uno por su codigo, sin mostrar otros reclamos asociados al numero.
-- Se valida el codigo junto con el numero remitente verificado por el webhook firmado de Meta. Solo se responde con codigo, estado, categoria y fecha de actualizacion. No se piden datos personales adicionales ni se usa OpenAI.
+- Escribi `ESTADO REC-ABC123` (o `ESTADO ABC123`, sin el prefijo), envia el codigo solo o pregunta, por ejemplo, `¿Como va mi reclamo?`.
+- Si no hay codigo, el bot lo pide; mientras lo espera acepta tambien el codigo sin `REC-`. Si hay varios, pide elegir uno por su codigo, sin mostrar otros reclamos asociados al numero.
+- Se valida el codigo junto con el numero remitente verificado por el webhook firmado de Meta. Solo se responde con codigo, estado, categoria (en texto legible) y fecha de actualizacion, mas una sugerencia de proximo paso segun el estado (por ejemplo `CONFORME`/`DISCONFORME` si esta resuelto). No se piden datos personales adicionales ni se usa OpenAI.
 - La consulta no altera el reclamo ni modifica un borrador de alta. Para habilitarla en un entorno existente, actualiza gateway y ms-reclamos antes de ms-ai y configura `META_WHATSAPP_APP_SECRET` en gateway.
+
+## Comportamiento conversacional
+
+Los textos del asistente estan centralizados en `src/conversation/conversation-messages.ts`.
+
+- Si el primer mensaje ya trae el reclamo, se procesa directamente sin pasar por el saludo.
+- Al pedir datos faltantes se confirma lo ya recibido y se pregunta solo por lo que falta.
+- Mensajes como `ok`, `gracias` o `?` reciben un recordatorio de lo pendiente; si el borrador estaba completo y el alta fallo por un problema tecnico, reintentan la creacion.
+- Si la categoria no esta habilitada, se informan las categorias activas del municipio.
+- Con la conversacion cerrada, ningun mensaje queda sin respuesta: se agradece, se recuerda el codigo del ultimo reclamo o se inicia uno nuevo reutilizando el DNI/correo anterior. Si el mensaje ya describe un reclamo nuevo, se procesa directamente.
 
 ## Compile and run the project
 

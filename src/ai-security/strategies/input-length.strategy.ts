@@ -22,7 +22,7 @@ export class InputLengthStrategy implements InputSecurityStrategy {
         `Input rechazado por longitud excesiva | inputLength=${input.length} | maxLength=${this.maxInputLength}`,
       );
       throw new BadRequestException(
-        `Mensaje demasiado largo. Máximo ${this.maxInputLength} caracteres.`,
+        `Tu mensaje es un poco largo. ¿Podés resumirlo en menos de ${this.maxInputLength} caracteres?`,
       );
     }
   }

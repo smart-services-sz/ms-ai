@@ -38,7 +38,7 @@ export class SensitiveAccessStrategy implements InputSecurityStrategy {
           `Intento de acceso a información sensible | inputLength=${input.length} | category=sensitive_access`,
         );
         throw new BadRequestException(
-          'Solicitud rechazada por validación de seguridad.',
+          'No puedo ayudarte con ese pedido. Puedo registrar reclamos municipales o contarte cómo va uno que ya hiciste.',
         );
       }
     }

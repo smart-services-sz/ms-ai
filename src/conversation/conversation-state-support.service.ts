@@ -50,6 +50,7 @@ type ClaimMunicipality = {
   allowedAdminAreas: string[];
   categories: Array<{
     code: string;
+    name?: string;
     isActive: boolean;
     defaultPriority: 'alta' | 'media' | 'baja';
   }>;
@@ -78,10 +79,12 @@ export type CitizenFollowupResult = {
   awaitingTrackingCode?: boolean;
 };
 
-export const WHATSAPP_TRACKING_HINT =
-  'Para consultar el estado por WhatsApp, escribi ESTADO seguido de tu codigo de seguimiento.';
+export { WHATSAPP_TRACKING_HINT } from './conversation-messages';
 
 const TRACKING_CODE_PATTERN = /\bREC-[A-Z0-9]+\b(?![-\w])/gi;
+const BARE_CODE_AFTER_COMMAND_PATTERN =
+  /^\/?(?:(?:consultar|ver)\s+)?(?:estado|seguimiento)\s*:?\s*([a-z0-9]{6,32})[\s.!?]*$/i;
+const BARE_CODE_REPLY_PATTERN = /^(?=[a-z0-9]*\d)([a-z0-9]{6,32})[\s.!?]*$/i;
 
 export type PossibleDuplicateClaim = {
   reclamoId: string;
@@ -152,8 +155,15 @@ export class ConversationStateSupportService {
         code.toUpperCase(),
       ).filter((code) => code.length <= 32),
     );
+    // Citizens often omit the REC- prefix: accept a bare code after ESTADO or as a reply.
+    const bareCommandCode = text.match(BARE_CODE_AFTER_COMMAND_PATTERN)?.[1];
+    const bareReplyCode = awaitingTrackingCode
+      ? text.match(BARE_CODE_REPLY_PATTERN)?.[1]
+      : undefined;
+    const bareCode = trackingCodes.size === 0 ? bareCommandCode || bareReplyCode : undefined;
+    if (bareCode) trackingCodes.add(`REC-${bareCode.toUpperCase()}`);
     const [trackingCode] = trackingCodes;
-    const isTrackingRequest = this.isTrackingRequest(text);
+    const isTrackingRequest = Boolean(bareCode) || this.isTrackingRequest(text);
     const isTrackingReply =
       awaitingTrackingCode &&
       (Boolean(trackingCode) ||
@@ -177,7 +187,7 @@ export class ConversationStateSupportService {
         return {
           status: 'citizen_response_not_found',
           assistantMessage:
-            'No pude validar ese reclamo con este contacto.',
+            'No encontré ese reclamo asociado a este número. Revisá el código y probá de nuevo.',
         };
       }
 
@@ -196,13 +206,13 @@ export class ConversationStateSupportService {
           return {
             status: 'citizen_response_not_found',
             assistantMessage:
-              'No pude validar ese reclamo con este contacto.',
+              'No encontré ese reclamo asociado a este número. Revisá el código y probá de nuevo.',
           };
         }
         return {
           status: 'claim_reopened',
           assistantMessage:
-            `Registramos la solicitud de reapertura del reclamo ${trackingCode}. El municipio continuara su seguimiento.`,
+            `Listo, pedimos reabrir el reclamo ${trackingCode}. El municipio lo va a volver a revisar y te avisamos por acá.`,
         };
       }
 
@@ -216,15 +226,15 @@ export class ConversationStateSupportService {
         return {
           status: 'citizen_response_not_found',
           assistantMessage:
-            'No pude validar ese reclamo con este contacto.',
+            'No encontré ese reclamo asociado a este número. Revisá el código y probá de nuevo.',
         };
       }
       return {
         status: 'citizen_response_recorded',
         assistantMessage:
           type === 'confirmada'
-            ? `Gracias por confirmar la resolucion del reclamo ${trackingCode}. Registramos tu respuesta.`
-            : `Registramos tu disconformidad con el reclamo ${trackingCode}. El municipio continuara el seguimiento.`,
+            ? `¡Gracias por avisarnos! Registramos que el reclamo ${trackingCode} quedó resuelto.`
+            : `Gracias por contarnos. Registramos que el reclamo ${trackingCode} no quedó resuelto y el municipio va a continuar el seguimiento.`,
       };
     }
 
@@ -249,8 +259,8 @@ export class ConversationStateSupportService {
         status: 'tracking_code_required',
         assistantMessage:
           trackingCodes.size > 1
-            ? 'Enviame un solo codigo de seguimiento para elegir que reclamo consultar.'
-            : 'Para consultar el estado, enviame el codigo de seguimiento del reclamo que queres consultar. El codigo empieza con REC-.',
+            ? 'Veo más de un código. ¿Cuál querés consultar? Mandame uno solo.'
+            : '¡Claro! Pasame el código de seguimiento del reclamo (por ejemplo: REC-ABC123). Lo encontrás en el mensaje de confirmación que te mandamos al registrarlo.',
         awaitingTrackingCode: true,
       };
     }
@@ -263,17 +273,48 @@ export class ConversationStateSupportService {
       return {
         status: 'tracking_not_found',
         assistantMessage:
-          'No encontre un reclamo asociado a ese codigo y a este contacto. Revisa el codigo y volve a enviarlo.',
+          'No encontré un reclamo con ese código asociado a este número. Revisá que esté bien escrito y mandámelo de nuevo.',
         awaitingTrackingCode: true,
       };
     }
     const { trackingCode: code, status, category, updatedAt } = tracking.data;
-    const date = new Date(updatedAt).toLocaleDateString('es-AR');
+    const date = new Date(updatedAt).toLocaleDateString('es-AR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      timeZone: 'America/Argentina/Buenos_Aires',
+    });
+    const statusLabel = this.publicStatusLabel(status);
+    const lines = [
+      `Reclamo ${code}`,
+      `Estado: ${statusLabel.charAt(0).toUpperCase()}${statusLabel.slice(1)}`,
+      `Categoría: ${this.publicCategoryLabel(category)}`,
+      `Última actualización: ${date}`,
+    ];
+    const nextStep = this.publicStatusNextStep(status, code);
     return {
       status: 'tracking_found',
-      assistantMessage: `El reclamo ${code} se encuentra ${this.publicStatusLabel(status)}. Categoria: ${category}. Ultima actualizacion: ${date}.`,
+      assistantMessage: [lines.join('\n'), nextStep].filter(Boolean).join('\n\n'),
       awaitingTrackingCode: false,
     };
+  }
+
+  private publicCategoryLabel(category: string): string {
+    const label = category.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    return label ? `${label.charAt(0).toUpperCase()}${label.slice(1)}` : 'Sin categoría';
+  }
+
+  private publicStatusNextStep(status: string, code: string): string {
+    const steps: Record<string, string> = {
+      pendiente:
+        'Lo recibimos y está esperando que lo asignen al área correspondiente.',
+      en_proceso: 'El área responsable ya está trabajando en tu reclamo.',
+      resuelto: `El municipio lo marcó como resuelto. Si quedó bien, respondé ${code} CONFORME. Si el problema sigue, respondé ${code} DISCONFORME.`,
+      rechazado:
+        'El municipio no pudo darle curso. Si el problema sigue, podés registrar un nuevo reclamo con más detalles.',
+      cerrado: `Si el problema volvió a aparecer, escribí ${code} REABRIR.`,
+    };
+    return steps[status] ?? '';
   }
 
   private isTrackingRequest(text: string): boolean {
@@ -465,13 +506,64 @@ export class ConversationStateSupportService {
     return !hasIdentity && !hasAddressLike && !hasProblemLike;
   }
 
+  private normalizeChat(text: string): string {
+    return text
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  // "ok", "gracias", "dale"... mensajes de cortesia sin datos del reclamo.
+  isCourtesyMessage(text: string): boolean {
+    const normalized = this.normalizeChat(text).replace(/[!.,]+/g, '').trim();
+    return (
+      /^(?:(?:muchas|mil) )?gracias(?: (?:a vos|por todo|igual))?$|^(?:ok(?:ey|a)?|oki|dale|listo|genial|perfecto|bueno|joya|buenisimo|barbaro|entendido|de nada|chau|saludos)$/.test(
+        normalized,
+      ) || /^(?:\s|\u{1F44D}|\u{1F64F}|\u{1F44C}|\u{1F60A}|\u{1F642}|\u{2764}\u{FE0F}?)+$/u.test(text.trim())
+    );
+  }
+
+  // "?", "hola?", "sigue ahi?": el ciudadano espera una respuesta, no aporta datos.
+  isNudgeMessage(text: string): boolean {
+    const normalized = this.normalizeChat(text);
+    return (
+      /^[?¿!.\s]+$/.test(normalized) ||
+      /^(?:hola|holis|che|sigue(?:s)? ahi|estas ahi|hay alguien)\s*[?!.]+$/.test(normalized)
+    );
+  }
+
+  // "Hola, quiero hacer un reclamo": intencion sin datos concretos.
+  isClaimIntentOnly(text: string): boolean {
+    return /^(?:(?:hola|buenas|buen dia|buenos dias|buenas tardes|buenas noches)[\s,!.]*)?(?:quiero|quisiera|necesito|queria|me gustaria|como puedo|para)?\s*(?:hacer|realizar|presentar|iniciar|cargar|dejar|registrar|crear|poner)\s+(?:un\s+)?(?:nuevo\s+|otro\s+)?reclamo[\s.!?]*$/.test(
+      this.normalizeChat(text),
+    );
+  }
+
+  // Mensaje que trae datos concretos de un reclamo (problema + direccion, o identidad + algo mas).
+  looksLikeClaimContent(text: string): boolean {
+    const normalized = this.normalizeChat(text);
+    if (normalized.length < 15 || this.isClaimIntentOnly(text)) return false;
+    const hasIdentity =
+      /\b\d{7,8}\b/.test(normalized) ||
+      /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/.test(normalized);
+    const hasAddressLike =
+      /\b(calle|av\.?|avenida|pasaje|ruta|esquina|nro|numero|altura|bv\.?|bulevar|\d{2,5})\b/.test(normalized);
+    const hasProblemLike =
+      /\b(sin luz|sin agua|corte|fuga|perdida|rotura|roto|rota|bache|pozo|basura|residuos|luminaria|luz|arbol|rama|zanja|cloaca|desague|inundad\w*|agua|semaforo|tapad\w*|apagad\w*|reclamo|problema)\b/.test(
+        normalized,
+      );
+    return (hasProblemLike && hasAddressLike) || (hasIdentity && (hasProblemLike || hasAddressLike));
+  }
+
   async createClaim(
     payload: AiInboundPayloadDto,
     state: ConversationState,
   ): Promise<
     | { success: true; reclamo: CreateReclamoResponse }
     | { success: false; addressOutOfServiceArea: true; serviceArea: string }
-    | { success: false; addressOutOfServiceArea?: false; categoryUnavailable?: boolean; error: string }
+    | { success: false; addressOutOfServiceArea?: false; categoryUnavailable?: boolean; availableCategories?: string[]; error: string }
   > {
     if (!state.problema || !state.direccion) {
       return { success: false, error: 'Datos incompletos para crear reclamo' };
@@ -487,7 +579,14 @@ export class ConversationStateSupportService {
         this.logger.warn(
           `[${payload.correlationId}] Categoria no habilitada en el municipio | municipio=${municipality.id} | categoria=${categoria} | activas=${municipality.categories.filter((item) => item.isActive === true).map((item) => item.code).join(',') || 'ninguna'}`,
         );
-        return { success: false, categoryUnavailable: true, error: 'La categoria no esta habilitada para este municipio.' };
+        return {
+          success: false,
+          categoryUnavailable: true,
+          availableCategories: municipality.categories
+            .filter((item) => item.isActive === true && item.code !== 'otros')
+            .map((item) => (item.name?.trim() || this.publicCategoryLabel(item.code)).toLowerCase()),
+          error: 'La categoria no esta habilitada para este municipio.',
+        };
       }
       const geocode = await this.geocodeAddress(payload, state.direccion, municipality);
 

@@ -23,6 +23,7 @@ export type ConversationState = {
   phase: ConversationPhase;
   greeted: boolean;                // true si ya se envió el mensaje de bienvenida.
   awaitingTrackingCode?: boolean;
+  lastTrackingCode?: string;       // Codigo del ultimo reclamo creado en esta conversacion.
   correo?: string;                 // Datos del reclamo acumulados a lo largo de los turnos.
   dni?: string;
   problema?: string;

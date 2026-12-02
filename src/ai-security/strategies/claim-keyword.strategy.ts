@@ -51,7 +51,7 @@ export class ClaimKeywordStrategy implements InputSecurityStrategy {
       `Input demasiado corto sin keywords de reclamo | inputLength=${input.length}`,
     );
     throw new BadRequestException(
-      'Por favor describe tu reclamo con más detalle.',
+      'Necesito un poco más de detalle. Contame qué problema querés reportar y dónde está (calle y altura).',
     );
   }
 
