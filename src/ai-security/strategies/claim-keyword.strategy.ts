@@ -1,5 +1,8 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { InputSecurityStrategy } from './input-security-strategy.interface';
+import {
+  InputSecurityStrategy,
+  InputValidationContext,
+} from './input-security-strategy.interface';
 
 @Injectable()
 export class ClaimKeywordStrategy implements InputSecurityStrategy {
@@ -39,8 +42,8 @@ export class ClaimKeywordStrategy implements InputSecurityStrategy {
     'denunciar',
   ];
 
-  validate(input: string, _clientId?: string): void {
-    if (input.length > 20 || this.hasClaimKeywords(input)) {
+  validate(input: string, _clientId?: string, context?: InputValidationContext): void {
+    if (context?.isFollowUp || input.length > 20 || this.hasClaimKeywords(input)) {
       return;
     }
 

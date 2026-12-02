@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { AiInboundPayloadDto } from '../../ai-process/dto/ai-inbound-payload.dto';
+import { PendingClaimField } from '../../ai-process/ai-interpreter.service';
 import {
   ConversationPhase,
   ConversationState,
@@ -53,6 +54,7 @@ export class CollectingClaimDataState implements ConversationStateHandler {
     const parsed = await this.support.parseClaimText(
       payload.consolidatedText,
       payload.contactKey,
+      { pendingFields: this.pendingFields(state) },
     );
 
     const mergedState: ConversationState = {
@@ -205,5 +207,20 @@ export class CollectingClaimDataState implements ConversationStateHandler {
         state: finalState,
       },
     };
+  }
+
+  // Solo hay campos "pendientes" si ya se recibio parte del reclamo: en ese caso el
+  // asistente pidio datos puntuales y la respuesta del ciudadano puede ser corta.
+  private pendingFields(state: ConversationState): PendingClaimField[] | undefined {
+    const hasIdentity = Boolean(state.correo || state.dni);
+    if (!hasIdentity && !state.problema && !state.direccion) {
+      return undefined;
+    }
+
+    const pending: PendingClaimField[] = [];
+    if (!hasIdentity) pending.push('identidad');
+    if (!state.problema) pending.push('problema');
+    if (!state.direccion) pending.push('direccion');
+    return pending.length ? pending : undefined;
   }
 }

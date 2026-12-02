@@ -1,6 +1,6 @@
 import { Injectable, Logger, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import OpenAI from 'openai';
+import OpenAI, { APIError } from 'openai';
 import { AiSecurityService } from './ai-security.service';
 
 export type ClaimCategoria =
@@ -26,6 +26,13 @@ export type ParsedClaimData = {
   direccion?: string;
   categoria?: ClaimCategoria;
   prioridad?: ClaimPrioridad;
+};
+
+export type PendingClaimField = 'identidad' | 'problema' | 'direccion';
+
+export type ParseClaimContext = {
+  // Campos que el asistente le pidio al ciudadano en el turno anterior.
+  pendingFields?: PendingClaimField[];
 };
 
 // Servicio que encapsula la llamada a OpenAI para extraer datos estructurados
@@ -58,7 +65,11 @@ export class AiInterpreterService {
   // Intenta extraer datos del reclamo usando OpenAI con JSON estructurado.
   // Incluye validaciones de seguridad, rate limiting y circuit breaker.
   // Si falla, delega al parser de regex local como fallback.
-  async parseClaimText(input: string, clientId: string = 'unknown'): Promise<ParsedClaimData> {
+  async parseClaimText(
+    input: string,
+    clientId: string = 'unknown',
+    context: ParseClaimContext = {},
+  ): Promise<ParsedClaimData> {
     // 1. Validar rate limiting
     const rateLimitOk = await this.securityService.checkRateLimit(clientId);
     if (!rateLimitOk) {
@@ -68,17 +79,19 @@ export class AiInterpreterService {
     }
 
     // 2. Validar y sanitizar entrada
-    const sanitized = this.securityService.validateAndSanitizeInput(input, clientId);
+    const sanitized = this.securityService.validateAndSanitizeInput(input, clientId, {
+      isFollowUp: Boolean(context.pendingFields?.length),
+    });
 
     // 3. Verificar circuit breaker para OpenAI
     if (this.isOpenaiCircuitOpen()) {
       this.logger.warn('Circuit breaker abierto para OpenAI, usando fallback');
-      return this.parseWithFallback(sanitized);
+      return this.parseWithFallback(sanitized, context);
     }
 
     // Si no hay cliente de OpenAI, usar fallback
     if (!this.client) {
-      return this.parseWithFallback(sanitized);
+      return this.parseWithFallback(sanitized, context);
     }
 
     try {
@@ -86,7 +99,7 @@ export class AiInterpreterService {
 
       const content = completion.choices[0]?.message?.content;
       if (!content) {
-        return this.parseWithFallback(sanitized);
+        return this.parseWithFallback(sanitized, context);
       }
 
       const parsed = JSON.parse(content) as {
@@ -103,7 +116,7 @@ export class AiInterpreterService {
       // Validar que la respuesta es coherente
       if (!this.securityService.validateAiResponse(parsed, sanitized)) {
         this.logger.error('Respuesta AI falló validación de seguridad');
-        return this.parseWithFallback(sanitized);
+        return this.parseWithFallback(sanitized, context);
       }
 
       const normalized: ParsedClaimData = {
@@ -118,7 +131,7 @@ export class AiInterpreterService {
       };
 
       if (!normalized.correo && !normalized.dni && !normalized.problema && !normalized.direccion) {
-        return this.parseWithFallback(sanitized);
+        return this.parseWithFallback(sanitized, context);
       }
 
       // Reset circuit breaker en caso de éxito
@@ -130,7 +143,7 @@ export class AiInterpreterService {
       this.openaiFailureCount++;
       
       this.logger.warn(
-        `Fallo interpretacion con OpenAI | attempt=${this.openaiFailureCount} | maxAttempts=${this.MAX_FAILURES_BEFORE_FALLBACK} | error=${error instanceof Error ? error.name : 'UnknownError'}`,
+        `Fallo interpretacion con OpenAI | attempt=${this.openaiFailureCount} | maxAttempts=${this.MAX_FAILURES_BEFORE_FALLBACK} | ${this.describeOpenaiError(error)}`,
       );
 
       if (this.openaiFailureCount >= this.MAX_FAILURES_BEFORE_FALLBACK) {
@@ -138,19 +151,42 @@ export class AiInterpreterService {
         this.logger.error('Circuit breaker abierto: OpenAI deshabilitado por 5 minutos');
       }
 
-      return this.parseWithFallback(sanitized);
+      return this.parseWithFallback(sanitized, context);
     }
+  }
+
+  // Describe el error con su mensaje real (ej: 401 invalid_api_key, 429 insufficient_quota),
+  // sanitizado para no filtrar API keys ni volcar payloads largos en los logs.
+  private describeOpenaiError(error: unknown): string {
+    if (error instanceof APIError) {
+      return `error=${error.name} | status=${error.status ?? 'n/a'} | code=${error.code ?? 'n/a'} | type=${error.type ?? 'n/a'} | message=${this.sanitizeLogMessage(error.message)}`;
+    }
+
+    if (error instanceof Error) {
+      return `error=${error.name} | message=${this.sanitizeLogMessage(error.message)}`;
+    }
+
+    return 'error=UnknownError';
+  }
+
+  private sanitizeLogMessage(message: string): string {
+    return message
+      .replace(/\bsk-[A-Za-z0-9_*-]{4,}/g, 'sk-***')
+      .replace(/Bearer\s+\S+/gi, 'Bearer ***')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 300);
   }
 
   // Parser de respaldo basado en regex. Se usa cuando OpenAI no está disponible
   // o cuando la respuesta no incluye ningún campo útil. Detecta email, DNI,
   // indicios de dirección y palabras clave de problemas.
-  private parseWithFallback(input: string): ParsedClaimData {
+  private parseWithFallback(input: string, context: ParseClaimContext = {}): ParsedClaimData {
     const correoMatch = input.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
     const dniMatch = input.match(/\b\d{7,8}\b/);
 
     const lowered = input.toLowerCase();
-    const hasProblemKeywords = /(fuga|corte|rotura|poste|basura|bache|inund|sin luz|sin agua|cloaca|reclamo|problema|no funciona|perdida|pérdida)/.test(
+    const hasProblemKeywords = /(fuga|corte|rotura|poste|basura|bache|inund|sin luz|sin agua|cloaca|zanja|tapad|desag|reclamo|problema|no funciona|perdida|pérdida)/.test(
       lowered,
     );
 
@@ -165,7 +201,16 @@ export class AiInterpreterService {
         /(calle|av\.|avenida|pasaje|ruta)/.test(lowered));
 
     // Evita clasificar direcciones + DNI como "problema" solo por longitud.
-    const problemaHint = hasProblemKeywords || (input.length > 35 && !direccionHint);
+    // Si el asistente pidio el problema y el texto no es correo/DNI/direccion,
+    // la respuesta corta ("zanja tapada") es la descripcion del problema.
+    const answersPendingProblema =
+      Boolean(context.pendingFields?.includes('problema')) &&
+      !correoMatch &&
+      !dniMatch &&
+      !direccionHint &&
+      /[a-záéíóúñ]{3,}/i.test(input);
+    const problemaHint =
+      hasProblemKeywords || answersPendingProblema || (input.length > 35 && !direccionHint);
 
     return {
       understood: Boolean(correoMatch || dniMatch || problemaHint || direccionHint),

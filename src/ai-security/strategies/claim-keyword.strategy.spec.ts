@@ -15,4 +15,8 @@ describe('ClaimKeywordStrategy', () => {
   it('should allow input with length greater than 20 chars', () => {
     expect(() => strategy.validate('Necesito asistencia en mi barrio')).not.toThrow();
   });
+
+  it('should allow short follow-up answers to a data request', () => {
+    expect(() => strategy.validate('zanja tapada', undefined, { isFollowUp: true })).not.toThrow();
+  });
 });

@@ -4,6 +4,7 @@ import { RedisService } from '../redis/redis.service';
 import {
   INPUT_SECURITY_STRATEGIES,
   InputSecurityStrategy,
+  InputValidationContext,
 } from '../ai-security/strategies/input-security-strategy.interface';
 
 /**
@@ -47,7 +48,11 @@ export class AiSecurityService {
    * Valida y sanitiza la entrada del usuario.
    * Retorna la entrada limpia o lanza BadRequestException si es sospechosa.
    */
-  validateAndSanitizeInput(input: string, clientId?: string): string {
+  validateAndSanitizeInput(
+    input: string,
+    clientId?: string,
+    context?: InputValidationContext,
+  ): string {
     if (input === null || input === undefined || typeof input !== 'string') {
       throw new BadRequestException('Input inválido o vacío');
     }
@@ -55,7 +60,7 @@ export class AiSecurityService {
     const trimmed = input.trim();
 
     for (const strategy of this.inputSecurityStrategies) {
-      strategy.validate(trimmed, clientId);
+      strategy.validate(trimmed, clientId, context);
     }
 
     return trimmed;

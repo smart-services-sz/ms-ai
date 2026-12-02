@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { AiProcessService } from './ai-process.service';
@@ -166,5 +167,55 @@ describe('AiProcessService', () => {
     expect(closedHandler.handle).toHaveBeenCalled();
     expect(result).toEqual({ status: 'conversation_closed_no_action' });
     expect(redisClientMock.set).toHaveBeenCalled();
+  });
+
+  it('answers validation rejections instead of failing the RPC call', async () => {
+    const redisClient = {
+      get: jest.fn().mockResolvedValue(null),
+      set: jest.fn().mockResolvedValue('OK'),
+    };
+    const support = {
+      handleCitizenFollowup: jest.fn().mockResolvedValue(null),
+      makeMensaje: jest.fn((origen: 'usuario' | 'asistente', texto: string) => ({
+        origen,
+        texto,
+        creadoEn: new Date().toISOString(),
+      })),
+    };
+    const handler: ConversationStateHandler = {
+      canHandle: jest.fn().mockReturnValue(true),
+      handle: jest
+        .fn()
+        .mockRejectedValue(new BadRequestException('Por favor describe tu reclamo con más detalle.')),
+    };
+    const service = new AiProcessService(
+      { getClient: () => redisClient } as unknown as RedisService,
+      { get: jest.fn() } as unknown as ConfigService,
+      support as unknown as ConversationStateSupportService,
+      [handler],
+    );
+
+    const result = await service.processInboundMessage({
+      correlationId: '123e4567-e89b-42d3-a456-426614174000',
+      contactKey: 'whatsapp:phone:54911',
+      channel: ChannelType.WHATSAPP,
+      channelIdentity: {
+        type: ChannelIdentityType.PHONE,
+        value: '54911',
+        normalizedValue: '54911',
+      },
+      consolidatedText: '?',
+      messageCount: 1,
+      messages: [],
+      firstReceivedAt: new Date().toISOString(),
+      lastReceivedAt: new Date().toISOString(),
+    });
+
+    expect(result).toMatchObject({
+      status: 'input_rejected',
+      shouldAskAgain: true,
+      assistantMessage: 'Por favor describe tu reclamo con más detalle.',
+    });
+    expect(redisClient.set).toHaveBeenCalled();
   });
 });

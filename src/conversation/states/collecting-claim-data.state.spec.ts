@@ -78,6 +78,30 @@ describe('CollectingClaimDataState', () => {
     expect(result.response.status).toBe('missing_required_data');
   });
 
+  it('passes the still missing fields when the citizen answers a data request', async () => {
+    const support = {
+      isGreetingMessage: jest.fn().mockReturnValue(false),
+      parseClaimText: jest.fn().mockResolvedValue({ understood: false, confidence: 0 }),
+      makeMensaje: jest.fn((origen, texto) => ({ origen, texto, creadoEn: new Date().toISOString() })),
+      appendAsistente: jest.fn((state) => state),
+      computeMissingFields: jest.fn().mockReturnValue(['problema']),
+    } as unknown as ConversationStateSupportService;
+    const handler = new CollectingClaimDataState(support);
+
+    await handler.handle(
+      { ...payload, consolidatedText: 'zanja tapada' },
+      {
+        contactKey: payload.contactKey, phase: 'collecting_claim_data', greeted: true,
+        dni: '38903843', direccion: 'montevideo 1963',
+        mensajes: [], updatedAt: new Date().toISOString(),
+      },
+    );
+
+    expect(support.parseClaimText).toHaveBeenCalledWith('zanja tapada', payload.contactKey, {
+      pendingFields: ['problema'],
+    });
+  });
+
   it('should close state when claim is created', async () => {
     const support = {
       isGreetingMessage: jest.fn().mockReturnValue(false),

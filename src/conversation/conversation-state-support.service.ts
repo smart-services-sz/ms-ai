@@ -3,7 +3,10 @@ import { ClientProxy } from '@nestjs/microservices';
 import { ConfigService } from '@nestjs/config';
 import { firstValueFrom, timeout } from 'rxjs';
 import { AiInboundPayloadDto } from '../ai-process/dto/ai-inbound-payload.dto';
-import { AiInterpreterService } from '../ai-process/ai-interpreter.service';
+import {
+  AiInterpreterService,
+  ParseClaimContext,
+} from '../ai-process/ai-interpreter.service';
 import {
   ConversationState,
   MensajeEntry,
@@ -102,8 +105,8 @@ export class ConversationStateSupportService {
     @Inject('NATS_CLIENT') private readonly natsClient: ClientProxy,
   ) {}
 
-  parseClaimText(input: string, clientId: string) {
-    return this.aiInterpreterService.parseClaimText(input, clientId);
+  parseClaimText(input: string, clientId: string, context?: ParseClaimContext) {
+    return this.aiInterpreterService.parseClaimText(input, clientId, context);
   }
 
   async getPublicTracking(codigoSeguimiento: string, contactKey: string) {

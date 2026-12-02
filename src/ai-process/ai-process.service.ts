@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AiInboundPayloadDto } from './dto/ai-inbound-payload.dto';
 import {
@@ -83,10 +83,54 @@ export class AiProcessService {
       throw new Error(`No hay handler para la fase ${effectiveState.phase}`);
     }
 
-    const { state, response } = await handler.handle(payload, effectiveState);
+    let handled: Awaited<ReturnType<ConversationStateHandler['handle']>>;
+    try {
+      handled = await handler.handle(payload, effectiveState);
+    } catch (error: unknown) {
+      if (!(error instanceof BadRequestException)) {
+        throw error;
+      }
+      return this.buildInputRejectedResponse(payload, effectiveState, error);
+    }
+
+    const { state, response } = handled;
     await this.saveConversationState(state);
 
     return response;
+  }
+
+  // Los rechazos de validacion (seguridad, rate limit, input corto) tienen mensajes
+  // pensados para el ciudadano: se responden en lugar de propagarse como error RPC,
+  // que el gateway no puede traducir y dejaria la conversacion sin respuesta.
+  private async buildInputRejectedResponse(
+    payload: AiInboundPayloadDto,
+    currentState: ConversationState,
+    error: BadRequestException,
+  ) {
+    const assistantMessage = error.message;
+    this.logger.warn(
+      `[${payload.correlationId}] Mensaje rechazado por validacion | phase=${currentState.phase}`,
+    );
+
+    const state: ConversationState = {
+      ...currentState,
+      mensajes: [
+        ...(currentState.mensajes || []),
+        this.support.makeMensaje('usuario', payload.consolidatedText),
+        this.support.makeMensaje('asistente', assistantMessage),
+      ].slice(-40),
+      updatedAt: new Date().toISOString(),
+    };
+    await this.saveConversationState(state);
+
+    return {
+      correlationId: payload.correlationId,
+      contactKey: payload.contactKey,
+      status: 'input_rejected',
+      shouldAskAgain: true,
+      assistantMessage,
+      state,
+    };
   }
 
   private buildInitialState(contactKey: string): ConversationState {
