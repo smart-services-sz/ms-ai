@@ -431,6 +431,9 @@ export class ConversationStateSupportService {
         (item) => item.code === categoria && item.isActive === true,
       );
       if (!category) {
+        this.logger.warn(
+          `[${payload.correlationId}] Categoria no habilitada en el municipio | municipio=${municipality.id} | categoria=${categoria} | activas=${municipality.categories.filter((item) => item.isActive === true).map((item) => item.code).join(',') || 'ninguna'}`,
+        );
         return { success: false, categoryUnavailable: true, error: 'La categoria no esta habilitada para este municipio.' };
       }
       const geocode = await this.geocodeAddress(payload, state.direccion, municipality);

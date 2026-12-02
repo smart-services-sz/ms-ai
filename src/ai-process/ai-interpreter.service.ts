@@ -209,8 +209,13 @@ export class AiInterpreterService {
       !dniMatch &&
       !direccionHint &&
       /[a-záéíóúñ]{3,}/i.test(input);
+    const inferredCategoria = this.inferCategoria(lowered);
     const problemaHint =
-      hasProblemKeywords || answersPendingProblema || (input.length > 35 && !direccionHint);
+      hasProblemKeywords ||
+      Boolean(inferredCategoria && !direccionHint) ||
+      answersPendingProblema ||
+      (input.length > 35 && !direccionHint);
+    const categoria = problemaHint ? inferredCategoria : undefined;
 
     return {
       understood: Boolean(correoMatch || dniMatch || problemaHint || direccionHint),
@@ -219,7 +224,28 @@ export class AiInterpreterService {
       dni: dniMatch?.[0],
       problema: problemaHint ? input : undefined,
       direccion: direccionHint ? input : undefined,
+      categoria,
+      prioridad: categoria === 'gas' ? 'alta' : undefined,
     };
+  }
+
+  // Sin OpenAI no hay clasificacion; sin esto todo cae en 'otros', que puede no estar
+  // habilitada en el municipio. El orden importa: lo mas especifico/peligroso primero.
+  private inferCategoria(lowered: string): ClaimCategoria | undefined {
+    const text = lowered.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const rules: Array<[ClaimCategoria, RegExp]> = [
+      ['gas', /\bgas\b/],
+      ['electricidad', /sin luz|corte de luz|cable|electric|tension/],
+      ['alumbrado', /luminaria|alumbrado|farol|lampara|poste/],
+      ['agua_y_cloacas', /agua|cloaca|zanja|desag|alcantarill|cuneta|pluvial|inund|tapad|anegad/],
+      ['arbolado', /arbol|rama|poda/],
+      ['residuos', /basura|residuo|contenedor|escombro|microbasural/],
+      ['baches_y_pavimento', /bache|pavimento|asfalto|vereda|hundimiento|pozo/],
+      ['transporte', /semaforo|colectivo|senal|cartel|parada/],
+      ['infraestructura', /plaza|banco|baranda|juego|edificio/],
+    ];
+
+    return rules.find(([, pattern]) => pattern.test(text))?.[0];
   }
 
   /**

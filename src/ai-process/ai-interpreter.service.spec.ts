@@ -31,6 +31,36 @@ describe('AiInterpreterService (fallback)', () => {
     expect(result.dni).toBe('38903843');
     expect(result.problema).toBeDefined();
     expect(result.direccion).toBeDefined();
+    expect(result.categoria).toBe('agua_y_cloacas');
+  });
+
+  it.each([
+    ['olor a gas en la esquina', 'gas', 'alta'],
+    ['luminaria apagada en la plaza', 'alumbrado', undefined],
+    ['hay un bache enorme', 'baches_y_pavimento', undefined],
+  ])('infers the category from "%s"', async (input, categoria, prioridad) => {
+    const result = await buildService().parseClaimText(input, 'whatsapp:phone:1');
+
+    expect(result.categoria).toBe(categoria);
+    expect(result.prioridad).toBe(prioridad);
+  });
+
+  it('infers the category for a short problem answer', async () => {
+    const result = await buildService().parseClaimText('zanja tapada', 'whatsapp:phone:1', {
+      pendingFields: ['problema'],
+    });
+
+    expect(result.categoria).toBe('agua_y_cloacas');
+  });
+
+  it('does not treat an address with a category keyword as a problem', async () => {
+    const result = await buildService().parseClaimText('plaza san martin 100', 'whatsapp:phone:1', {
+      pendingFields: ['direccion'],
+    });
+
+    expect(result.direccion).toBe('plaza san martin 100');
+    expect(result.problema).toBeUndefined();
+    expect(result.categoria).toBeUndefined();
   });
 
   it('takes a short answer as the problem when the problem was requested', async () => {
